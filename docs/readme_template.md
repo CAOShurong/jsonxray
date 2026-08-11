@@ -12,8 +12,9 @@ Someone hands you a 4 GB `.jsonl`. You run `head -1 | jq`, write a loader
 against what you see, and forty minutes into the job it dies on line 91,204,
 where one field arrived as a string instead of a number.
 
-`jsonxray` reads the whole file once, in constant memory, and tells you that
-up front — with the line numbers.
+`jsonxray` reads the whole file once, with bounded aggregate state, and tells
+you that up front — with the line numbers. Memory still scales with the
+largest individual record; that limit is explicit below.
 
 <!--SHOT_FIELDS-->
 
@@ -23,6 +24,32 @@ jsonxray data.jsonl
 ```
 
 No dependencies. Python 3.9+.
+
+## Preflight before a loader silently drops data
+
+Some consumers impose a per-record byte limit. Others accept malformed input
+only when told to ignore it, which can turn a load into silent data loss. Check
+both conditions while keeping the useful profile:
+
+```bash
+jsonxray rollout.jsonl --max-record-bytes 16MiB --fail-on-malformed \
+  --only summary --color none
+```
+
+`--max-record-bytes` accepts raw bytes or units such as `64KiB`, `16MiB`, and
+`1GB`. It does **not** stop at the first large record: the full input is
+profiled, every over-limit record is counted, and up to three line-and-size
+examples are retained. `--fail-on-malformed` treats invalid UTF-8, invalid JSON
+syntax, and the non-standard `NaN`/`Infinity` tokens as a data-policy failure.
+
+Exit `2` means the requested data policy or a drift comparison failed. Exit
+`1` remains a tool failure, such as a missing input file. Without these gates,
+malformed lines are still reported while the command exits `0`; that default
+preserves the exploratory workflow where the rest of a damaged 40 GB export
+is still worth profiling.
+
+JSONXray reports encoded UTF-8 bytes, not Python character counts. This matters
+for multilingual data and for matching downstream limits exactly.
 
 ## What this tells you that a schema doesn't
 
@@ -82,11 +109,12 @@ jsonxray exports/today.jsonl --compare baseline.json
 
 <!--SHOT_DRIFT-->
 
-Exit code `2` means a breaking change: a field disappeared, a new type
-appeared, something that was always present became optional, or something that
-was never null now is. Exit `1` is reserved for the tool failing, so a
-pipeline can tell "the data changed" from "the check is broken" and page
-someone for only one of them.
+Exit code `2` means a detected data problem: here, a breaking change such as a
+field disappearing, a new type appearing, something that was always present
+becoming optional, or something that was never null becoming null. The same
+code is used for an explicitly requested malformed/record-size policy. Exit
+`1` is reserved for the tool failing, so a pipeline can tell "the data is not
+acceptable" from "the check is broken" and page someone for only one of them.
 
 Additive changes — a new field, a new enum value, a type that stopped
 appearing — are printed as notes and exit `0`. A check that fires on ordinary
@@ -94,11 +122,19 @@ variation gets switched off within a week, at which point it catches nothing.
 
 ## Working on files that don't fit in memory
 
-One pass, and every statistic is either O(1) per record or explicitly bounded.
-Nothing is retained but the record in hand. Profiling a 77 MB, 300,000-record
-file peaks at **0.2 MB** of Python heap (measured with `tracemalloc`); CI
-enforces the property directly by profiling a 110 MB file under a hard
-`ulimit -v`, which a reader that accumulated records could not survive.
+One pass, and every aggregate statistic is either O(1) per record or explicitly
+bounded. Nothing is retained but the record in hand and small evidence tables.
+Profiling a 77 MB, 300,000-record synthetic file peaks at **0.2 MB** of Python
+heap for aggregate state (measured with `tracemalloc`); CI also profiles a
+roughly 110 MB synthetic file under a hard `ulimit -v`, which a reader that
+accumulated all records could not survive.
+
+That is **bounded aggregate memory, not memory independent of the input**. A
+JSONL reader must hold the current line, so peak memory grows with the largest
+record. Top-level array elements are incrementally decoded but capped at 64
+MiB; crossing that cap is exit `1` because the array cannot be scanned safely.
+Use `--max-record-bytes` below that cap to test a consumer budget such as 16
+MiB before handing the file to that consumer.
 
 That includes the case that usually defeats this: a **single top-level JSON
 array**, pretty-printed across a million lines, which is what most "export to
@@ -120,6 +156,8 @@ only the records it read.
 | Flag | What it does |
 |---|---|
 | `--limit N` | Stop after N records; the report says it was truncated |
+| `--max-record-bytes SIZE` | Count records above a byte budget and exit `2` after the full scan |
+| `--fail-on-malformed` | Exit `2` after profiling if any line is not valid UTF-8 JSON |
 | `--format jsonl\|array\|auto` | Input shape (default: detected) |
 | `--only SECTION` | Print one section; repeatable |
 | `--depth N` | How deep to print the field tree |
@@ -133,6 +171,37 @@ Reads stdin when given `-`, or when nothing is piped in:
 ```bash
 zcat events.jsonl.gz | jsonxray -
 ```
+
+## Scope and alternatives
+
+JSONXray infers an observed profile; it does not emit or validate a JSON Schema,
+repair input, or replace a dataframe/database engine. Use GenSON when the
+deliverable is JSON Schema, quicktype when it is generated application types,
+DuckDB or Polars when the next step is a local query, and Spark when the data
+already lives in a distributed pipeline.
+
+The [alternatives and gap decision](docs/alternatives.md) compares current
+maintenance, licenses, dependency/install weight, malformed-data behavior,
+platform fit, operating cost, and migration cost. The selected gap is narrow:
+byte-accurate, full-file evidence that composes with those tools without adding
+their runtimes to JSONXray.
+
+## Limits you should know
+
+- The inferred profile describes observed values; it is not proof that future
+  records follow the same structure.
+- `--limit` examines a prefix and can miss a late field, malformed line, or
+  oversized record. The report marks the result as truncated.
+- Duplicate object keys are not diagnosed. Python's decoder keeps the last
+  value, so use a strict validator when duplicate-key rejection matters.
+- JSONL memory is bounded by the largest line. A top-level array element above
+  64 MiB is refused rather than letting an unterminated value consume the file.
+- Compressed input is not opened directly. Pipe it from `gzip`, `zstd`, or the
+  decompressor already in your workflow.
+- Library callers that pass a text stream which already replaced invalid bytes
+  cannot recover the originals. File paths and raw stdin are decoded with a
+  reversible strategy by the CLI.
+- Reports may contain a few real scalar values. Review them before sharing.
 
 ## As a library
 
@@ -166,6 +235,10 @@ python docs/build_docs.py --check  # what CI runs
 
 CI runs the suite on Ubuntu, Windows, and macOS across Python 3.9–3.13, and
 fails if this README no longer matches what the tool prints.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the red-test and packaging workflow,
+and [SECURITY.md](SECURITY.md) for private reporting and the untrusted-input
+boundary.
 
 ## License
 

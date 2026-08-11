@@ -4,6 +4,38 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-08-11
+
+### Added
+
+- `--max-record-bytes SIZE` scans the full input, reports every record above a
+  consumer's byte budget, keeps bounded line-and-size evidence, and exits 2
+  only after the profile is complete. Human-readable values such as `16MiB`
+  and `16MB` are accepted.
+- `--fail-on-malformed` turns malformed syntax, invalid UTF-8, and non-finite
+  number tokens into an opt-in data-policy failure without changing the
+  default continue-and-profile workflow.
+- Machine-readable profiles now include the largest record size and line,
+  the active size limit, and bounded examples plus the total over-limit count.
+
+### Fixed
+
+- Invalid UTF-8 bytes are no longer silently replaced with U+FFFD and then
+  profiled as valid data. Their real line is reported and later records are
+  still scanned.
+- `bytes_read` and record sizes count encoded UTF-8 bytes rather than Python
+  characters, so non-ASCII files are no longer under-reported.
+- `NaN`, `Infinity`, and `-Infinity` are rejected because RFC 8259 does not
+  permit them, despite Python's standard decoder accepting them by default.
+
+### Documentation
+
+- Replaced the unqualified constant-memory claim with the accurate bound:
+  aggregate state is bounded, while memory still scales with the largest
+  individual record.
+- Added an evidence-backed alternatives comparison, explicit limitations,
+  security policy, and contribution guide.
+
 ## [0.1.1] - 2026-08-03
 
 ### Fixed
@@ -51,3 +83,4 @@ First release.
 
 [0.1.0]: https://github.com/CAOShurong/jsonxray/releases/tag/v0.1.0
 [0.1.1]: https://github.com/CAOShurong/jsonxray/releases/tag/v0.1.1
+[0.2.0]: https://github.com/CAOShurong/jsonxray/releases/tag/v0.2.0

@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -24,6 +25,34 @@ SECTIONS = ("summary", "tree", "conflicts", "shapes", "enums")
 #: CI step can tell "the data changed" from "the tool fell over", which
 #: matters when the pipeline should page someone for one and not the other.
 EXIT_DRIFT = 2
+EXIT_DATA = EXIT_DRIFT
+
+_SIZE = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT]?I?B)?$", re.IGNORECASE)
+_SIZE_MULTIPLIERS = {
+    "": 1,
+    "B": 1,
+    "KB": 1_000,
+    "MB": 1_000_000,
+    "GB": 1_000_000_000,
+    "TB": 1_000_000_000_000,
+    "KIB": 1 << 10,
+    "MIB": 1 << 20,
+    "GIB": 1 << 30,
+    "TIB": 1 << 40,
+}
+
+
+def parse_byte_size(raw: str) -> int:
+    match = _SIZE.fullmatch(raw.strip())
+    if match is None:
+        raise argparse.ArgumentTypeError(
+            "expected bytes or a size such as 64KiB, 16MiB, or 1GB"
+        )
+    suffix = (match.group(2) or "").upper()
+    value = float(match.group(1)) * _SIZE_MULTIPLIERS[suffix]
+    if value < 1 or not value.is_integer():
+        raise argparse.ArgumentTypeError("size must be at least one whole byte")
+    return int(value)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -60,6 +89,20 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         metavar="N",
         help="stop after N records; the report says it was truncated",
+    )
+    parser.add_argument(
+        "--max-record-bytes",
+        type=parse_byte_size,
+        metavar="SIZE",
+        help=(
+            "report every serialized record above SIZE and exit 2 after the scan; "
+            "accepts values such as 16777216, 16MiB, or 16MB"
+        ),
+    )
+    parser.add_argument(
+        "--fail-on-malformed",
+        action="store_true",
+        help="exit 2 after profiling if any line is not valid UTF-8 JSON",
     )
     parser.add_argument(
         "--depth",
@@ -140,7 +183,13 @@ def main(argv: list[str] | None = None) -> int:
 
     profile = Profile(source=os.path.basename(source) if source != "-" else "stdin")
     try:
-        scan(handle, profile, fmt=args.format, limit=args.limit)
+        scan(
+            handle,
+            profile,
+            fmt=args.format,
+            limit=args.limit,
+            max_record_bytes=args.max_record_bytes,
+        )
     except ScanError as exc:
         print(f"jsonxray: {exc}", file=sys.stderr)
         return 1
@@ -155,13 +204,18 @@ def main(argv: list[str] | None = None) -> int:
         with open(args.save, "w", encoding="utf-8") as out:
             json.dump(profile.as_dict(), out, indent=2, sort_keys=True)
 
+    policy_failures = _policy_failures(args, profile)
+
     if args.compare:
-        return _run_compare(args, profile)
+        code = _run_compare(args, profile)
+        if code == 1:
+            return code
+        return _finish(code, policy_failures)
 
     if args.json:
         json.dump(profile.as_dict(), sys.stdout, indent=2, sort_keys=True)
         sys.stdout.write("\n")
-        return 0
+        return _finish(0, policy_failures)
 
     if profile.records == 0 and profile.malformed_count == 0:
         print(f"jsonxray: {profile.source} contained no JSON records", file=sys.stderr)
@@ -174,7 +228,26 @@ def main(argv: list[str] | None = None) -> int:
     )
     sections = args.only or list(SECTIONS)
     print(renderer.report(profile, sections, max_depth=args.depth))
-    return 0
+    return _finish(0, policy_failures)
+
+
+def _policy_failures(args, profile: Profile) -> list[str]:
+    failures = []
+    if args.fail_on_malformed and profile.malformed_count:
+        failures.append(f"{profile.malformed_count} malformed")
+    if args.max_record_bytes is not None and profile.oversized_record_count:
+        failures.append(f"{profile.oversized_record_count} oversized")
+    return failures
+
+
+def _finish(code: int, failures: list[str]) -> int:
+    if not failures:
+        return code
+    print(
+        "jsonxray: data policy failed: " + ", ".join(failures),
+        file=sys.stderr,
+    )
+    return EXIT_DATA
 
 
 def _run_compare(args, profile: Profile) -> int:

@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import tempfile
 import unittest
 
 from jsonxray.profile import Profile
-from jsonxray.scan import CHUNK, ScanError, detect_format, scan
+from jsonxray.scan import CHUNK, ScanError, detect_format, open_source, scan
 
 
 def run(text: str, **kwargs) -> Profile:
@@ -97,6 +99,24 @@ class TestLines(unittest.TestCase):
         text = '{"a": 1}\n{"a": 2}\n'
         self.assertEqual(run(text).bytes_read, len(text))
 
+    def test_bytes_read_counts_encoded_utf8_bytes_not_characters(self):
+        text = '{"name":"北京🔥"}\n'
+        self.assertEqual(run(text).bytes_read, len(text.encode("utf-8")))
+
+    def test_largest_record_is_measured_without_the_line_ending(self):
+        short = '{"a":1}'
+        long = '{"message":"北京🔥"}'
+        p = run(short + "\n" + long + "\r\n")
+        self.assertEqual(p.largest_record_bytes, len(long.encode("utf-8")))
+        self.assertEqual(p.largest_record_line, 2)
+
+    def test_records_over_a_byte_budget_are_counted_without_stopping(self):
+        p = run('{"a":1}\n{"payload":"xxxxxxxx"}\n{"a":2}\n', max_record_bytes=10)
+        self.assertEqual(p.records, 3)
+        self.assertEqual(p.oversized_record_count, 1)
+        self.assertEqual(p.oversized_records[0].lineno, 2)
+        self.assertGreater(p.oversized_records[0].bytes, 10)
+
 
 class TestMalformed(unittest.TestCase):
     def test_a_bad_line_does_not_stop_the_scan(self):
@@ -119,6 +139,30 @@ class TestMalformed(unittest.TestCase):
         p = run('{"a": 1}\n{"a": 2,\n')
         self.assertEqual(p.records, 1)
         self.assertEqual(p.malformed_count, 1)
+
+    def test_non_finite_python_numbers_are_not_accepted_as_json(self):
+        p = run('{"n": NaN}\n{"n": Infinity}\n{"n": -Infinity}\n{"n": 1}\n')
+        self.assertEqual(p.records, 1)
+        self.assertEqual(p.malformed_count, 3)
+        self.assertIn("not valid JSON", p.malformed[0].message)
+
+    def test_invalid_utf8_is_reported_instead_of_replaced_and_profiled(self):
+        with tempfile.NamedTemporaryFile(delete=False) as handle:
+            handle.write(b'{"name":"\xff"}\n{"name":"ok"}\n')
+            path = handle.name
+        self.addCleanup(lambda: os.unlink(path))
+
+        stream, _ = open_source(path)
+        try:
+            p = scan(stream, Profile(source="bad.jsonl"), fmt="jsonl")
+        finally:
+            stream.close()
+
+        self.assertEqual(p.bytes_read, 27)
+        self.assertEqual(p.records, 1)
+        self.assertEqual(p.malformed_count, 1)
+        self.assertEqual(p.malformed[0].lineno, 1)
+        self.assertIn("invalid UTF-8", p.malformed[0].message)
 
 
 class TestFormatDetection(unittest.TestCase):
@@ -185,6 +229,17 @@ class TestArrayStreaming(unittest.TestCase):
     def test_an_unterminated_array_reports_rather_than_hangs(self):
         p = run('[{"a": 1}, {"a": 2}', fmt="array")
         self.assertEqual(p.records, 2)
+
+    def test_array_elements_use_encoded_bytes_for_record_sizes(self):
+        value = '{"name":"北京🔥"}'
+        p = run("[" + value + "]", fmt="array", max_record_bytes=10)
+        self.assertEqual(p.largest_record_bytes, len(value.encode("utf-8")))
+        self.assertEqual(p.oversized_record_count, 1)
+
+    def test_non_finite_array_element_is_malformed_json(self):
+        p = run("[NaN]", fmt="array")
+        self.assertEqual(p.records, 0)
+        self.assertEqual(p.malformed_count, 1)
 
     def test_a_broken_element_is_reported(self):
         p = run('[{"a": 1}, {oops}]', fmt="array")

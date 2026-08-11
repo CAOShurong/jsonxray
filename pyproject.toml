@@ -50,6 +50,8 @@ docs = ["pillow>=10"]
 Homepage = "https://github.com/CAOShurong/jsonxray"
 Repository = "https://github.com/CAOShurong/jsonxray"
 Issues = "https://github.com/CAOShurong/jsonxray/issues"
+Security = "https://github.com/CAOShurong/jsonxray/security/policy"
+Discussions = "https://github.com/CAOShurong/jsonxray/discussions"
 Changelog = "https://github.com/CAOShurong/jsonxray/blob/main/CHANGELOG.md"
 
 [project.scripts]
@@ -62,7 +64,16 @@ path = "src/jsonxray/__init__.py"
 packages = ["src/jsonxray"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "docs", "README.md", "LICENSE", "CHANGELOG.md"]
+include = [
+    "src",
+    "tests",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+]
 
 [tool.ruff]
 line-length = 88

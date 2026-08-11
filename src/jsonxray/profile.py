@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 __all__ = [
     "FieldNode",
+    "OversizedRecord",
     "Profile",
     "ShapeGroup",
     "type_name",
@@ -396,6 +397,17 @@ class Malformed:
         return {"lineno": self.lineno, "message": self.message}
 
 
+@dataclass
+class OversizedRecord:
+    """Bounded evidence that a serialized record crossed a byte budget."""
+
+    lineno: int
+    bytes: int
+
+    def as_dict(self) -> dict:
+        return {"lineno": self.lineno, "bytes": self.bytes}
+
+
 class Profile:
     """Everything learned about one file, in a single pass."""
 
@@ -411,6 +423,11 @@ class Profile:
         self.non_object_records = 0
         self.malformed: list[Malformed] = []
         self.malformed_count = 0
+        self.largest_record_bytes = 0
+        self.largest_record_line: int | None = None
+        self.record_size_limit: int | None = None
+        self.oversized_records: list[OversizedRecord] = []
+        self.oversized_record_count = 0
         self.shapes: dict[frozenset[str], ShapeGroup] = {}
         self.shapes_overflowed = False
         self.truncated_at: int | None = None
@@ -432,6 +449,21 @@ class Profile:
         self.malformed_count += 1
         if len(self.malformed) < EXAMPLES_PER_TYPE:
             self.malformed.append(Malformed(lineno, message))
+
+    def observe_record_size(
+        self, lineno: int, size: int, *, limit: int | None = None
+    ) -> None:
+        """Record exact serialized bytes and bounded over-limit evidence."""
+        if limit is not None:
+            self.record_size_limit = limit
+        if size > self.largest_record_bytes:
+            self.largest_record_bytes = size
+            self.largest_record_line = lineno
+        if self.record_size_limit is None or size <= self.record_size_limit:
+            return
+        self.oversized_record_count += 1
+        if len(self.oversized_records) < EXAMPLES_PER_TYPE:
+            self.oversized_records.append(OversizedRecord(lineno, size))
 
     def _add_shape(self, paths: frozenset[str], lineno: int) -> None:
         group = self.shapes.get(paths)
@@ -498,6 +530,11 @@ class Profile:
             "non_object_records": self.non_object_records,
             "malformed_count": self.malformed_count,
             "malformed": [m.as_dict() for m in self.malformed],
+            "largest_record_bytes": self.largest_record_bytes,
+            "largest_record_line": self.largest_record_line,
+            "record_size_limit": self.record_size_limit,
+            "oversized_record_count": self.oversized_record_count,
+            "oversized_records": [r.as_dict() for r in self.oversized_records],
             "truncated_at": self.truncated_at,
             "shapes_overflowed": self.shapes_overflowed,
             "shapes": [g.as_dict() for g in self.shapes.values()],
@@ -515,6 +552,20 @@ class Profile:
         profile.malformed = [
             Malformed(int(m["lineno"]), str(m["message"]))
             for m in raw.get("malformed", ())
+        ]
+        profile.largest_record_bytes = int(raw.get("largest_record_bytes", 0))
+        largest_line = raw.get("largest_record_line")
+        profile.largest_record_line = (
+            int(largest_line) if largest_line is not None else None
+        )
+        record_size_limit = raw.get("record_size_limit")
+        profile.record_size_limit = (
+            int(record_size_limit) if record_size_limit is not None else None
+        )
+        profile.oversized_record_count = int(raw.get("oversized_record_count", 0))
+        profile.oversized_records = [
+            OversizedRecord(int(entry["lineno"]), int(entry["bytes"]))
+            for entry in raw.get("oversized_records", ())
         ]
         profile.truncated_at = raw.get("truncated_at")
         profile.shapes_overflowed = bool(raw.get("shapes_overflowed", False))

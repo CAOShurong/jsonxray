@@ -326,6 +326,15 @@ class TestSerialisation(unittest.TestCase):
         text = json.dumps(self.profile.as_dict(), sort_keys=True)
         self.assertIn('"schema": "jsonxray/profile-v1"', text)
 
+    def test_round_trip_preserves_record_size_evidence(self):
+        self.profile.observe_record_size(7, 17_000_000, limit=16_000_000)
+        restored = Profile.from_dict(self.profile.as_dict())
+        self.assertEqual(restored.largest_record_bytes, 17_000_000)
+        self.assertEqual(restored.largest_record_line, 7)
+        self.assertEqual(restored.record_size_limit, 16_000_000)
+        self.assertEqual(restored.oversized_record_count, 1)
+        self.assertEqual(restored.oversized_records[0].lineno, 7)
+
 
 if __name__ == "__main__":
     unittest.main()
