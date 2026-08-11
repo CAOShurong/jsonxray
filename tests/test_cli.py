@@ -125,6 +125,16 @@ class TestReport(CliCase):
         self.assertEqual(code, 0)
         self.assertIn("1 record", out)
 
+    def test_record_size_budget_accepts_human_readable_units(self):
+        code, out, _ = run([self.path, "--max-record-bytes", "1KiB", "--color", "none"])
+        self.assertEqual(code, 0)
+        self.assertIn("largest record", out)
+        self.assertIn("within the 1.0 KB limit", out)
+
+    def test_record_size_budget_accepts_raw_bytes(self):
+        code, _, _ = run([self.path, "--max-record-bytes", "1024", "--json"])
+        self.assertEqual(code, 0)
+
 
 class TestJson(CliCase):
     def test_json_output_is_valid_and_round_trips(self):
@@ -235,6 +245,47 @@ class TestFailures(CliCase):
         code, out, _ = run([path, "--format", "jsonl", "--color", "none"])
         self.assertEqual(code, 0)
         self.assertIn("unparseable", out)
+
+    def test_malformed_gate_is_data_failure_not_tool_failure(self):
+        path = self.temp("mixed.jsonl")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write('{"ok": true}\nnot json\n{"ok": false}\n')
+        code, out, err = run([path, "--fail-on-malformed", "--color", "none"])
+        self.assertEqual(code, 2)
+        self.assertIn("1 unparseable line", out)
+        self.assertIn("data policy failed", err)
+
+    def test_malformed_gate_remains_opt_in(self):
+        path = self.temp("mixed.jsonl")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write('{"ok": true}\nnot json\n')
+        code, _, _ = run([path, "--color", "none"])
+        self.assertEqual(code, 0)
+
+    def test_record_size_budget_profiles_every_record_then_exits_two(self):
+        path = self.write(
+            "oversized.jsonl",
+            [{"id": 1}, {"id": 2, "payload": "x" * 100}, {"id": 3}],
+        )
+        code, out, err = run([path, "--max-record-bytes", "64B", "--json"])
+        self.assertEqual(code, 2)
+        profile = json.loads(out)
+        self.assertEqual(profile["records"], 3)
+        self.assertEqual(profile["oversized_record_count"], 1)
+        self.assertEqual(profile["oversized_records"][0]["lineno"], 2)
+        self.assertIn("data policy failed", err)
+
+    def test_invalid_utf8_is_a_visible_policy_failure(self):
+        path = self.temp("invalid-utf8.jsonl")
+        with open(path, "wb") as handle:
+            handle.write(b'{"name":"\xff"}\n{"name":"ok"}\n')
+        code, out, err = run([path, "--fail-on-malformed", "--json"])
+        self.assertEqual(code, 2)
+        profile = json.loads(out)
+        self.assertEqual(profile["records"], 1)
+        self.assertEqual(profile["malformed_count"], 1)
+        self.assertIn("invalid UTF-8", profile["malformed"][0]["message"])
+        self.assertIn("data policy failed", err)
 
 
 if __name__ == "__main__":

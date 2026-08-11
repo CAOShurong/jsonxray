@@ -18,7 +18,7 @@ from .compare import Comparison, compare
 from .profile import FieldNode, Profile
 from .scan import ScanError, scan
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = [
     "Comparison",

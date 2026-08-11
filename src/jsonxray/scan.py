@@ -33,9 +33,16 @@ __all__ = ["ScanError", "detect_format", "scan"]
 CHUNK = 1 << 16
 
 #: A single JSON value larger than this aborts the array reader. Without a
-#: cap, one unterminated bracket turns "constant memory" into "read the whole
-#: file into a buffer", which is the failure this module exists to avoid.
+#: cap, one unterminated bracket turns bounded aggregate memory into "read the
+#: whole file into a buffer", which is the failure this module exists to avoid.
 MAX_VALUE_BYTES = 64 << 20
+
+
+def _reject_nonfinite(token: str) -> None:
+    raise ValueError(f"{token} is not valid JSON")
+
+
+STRICT_DECODER = json.JSONDecoder(parse_constant=_reject_nonfinite)
 
 
 class ScanError(Exception):
@@ -57,7 +64,7 @@ def detect_format(head: str) -> str:
         return "jsonl"
     first_line = stripped.split("\n", 1)[0].rstrip()
     try:
-        json.loads(first_line)
+        STRICT_DECODER.decode(first_line)
     except ValueError:
         return "array"
     return "jsonl"
@@ -69,6 +76,7 @@ def scan(
     *,
     fmt: str = "auto",
     limit: int | None = None,
+    max_record_bytes: int | None = None,
 ) -> Profile:
     """Fill ``profile`` from ``stream``, one record at a time.
 
@@ -77,6 +85,7 @@ def scan(
     records of a sorted file is not a percentage of the file, and the renderer
     says so.
     """
+    profile.record_size_limit = max_record_bytes
     if fmt == "auto":
         fmt, stream = _sniff(stream)
     if fmt == "array":
@@ -166,13 +175,19 @@ def _iter_lines(stream: IO[str], profile: Profile) -> Iterator[tuple[int, object
     out *which* nine is usually the reason for running this at all.
     """
     for lineno, line in enumerate(stream, start=1):
-        profile.bytes_read += len(line)
-        stripped = line.strip()
+        profile.bytes_read += _byte_length(line)
+        payload = _without_line_ending(line)
+        stripped = payload.strip()
         if not stripped:
             profile.blank_lines += 1
             continue
+        profile.observe_record_size(lineno, _byte_length(payload))
+        invalid_at = _invalid_utf8_offset(payload)
+        if invalid_at is not None:
+            profile.add_malformed(lineno, f"invalid UTF-8 at record byte {invalid_at}")
+            continue
         try:
-            yield lineno, json.loads(stripped)
+            yield lineno, STRICT_DECODER.decode(stripped)
         except ValueError as exc:
             profile.add_malformed(lineno, str(exc))
 
@@ -188,7 +203,7 @@ def _iter_array(stream: IO[str], profile: Profile) -> Iterator[tuple[int, object
     Line numbers are tracked by counting newlines through the consumed text,
     so a reported position still points at somewhere the user can open.
     """
-    decoder = json.JSONDecoder()
+    decoder = STRICT_DECODER
     buffer = ""
     lineno = 1
     started = False
@@ -197,7 +212,7 @@ def _iter_array(stream: IO[str], profile: Profile) -> Iterator[tuple[int, object
     while True:
         chunk = stream.read(CHUNK)
         if chunk:
-            profile.bytes_read += len(chunk)
+            profile.bytes_read += _byte_length(chunk)
             buffer += chunk
         elif not buffer.strip():
             break
@@ -239,14 +254,23 @@ def _iter_array(stream: IO[str], profile: Profile) -> Iterator[tuple[int, object
                         "unterminated or invalid array element",
                     )
                     finished = True
-                if len(buffer) > MAX_VALUE_BYTES:
+                if _byte_length(buffer) > MAX_VALUE_BYTES:
                     raise ScanError(
                         "a single JSON value exceeded "
                         f"{MAX_VALUE_BYTES // (1 << 20)} MB; this does not look "
                         "like an array of records"
                     ) from None
                 break
-            yield lineno + buffer.count("\n", 0, index), value
+            value_line = lineno + buffer.count("\n", 0, index)
+            raw_value = buffer[index:end]
+            profile.observe_record_size(value_line, _byte_length(raw_value))
+            invalid_at = _invalid_utf8_offset(raw_value)
+            if invalid_at is not None:
+                profile.add_malformed(
+                    value_line, f"invalid UTF-8 at record byte {invalid_at}"
+                )
+            else:
+                yield value_line, value
             lineno += buffer.count("\n", 0, end)
             buffer = buffer[end:]
 
@@ -260,17 +284,39 @@ def _skip_space(text: str, index: int) -> int:
     return index
 
 
+def _byte_length(text: str) -> int:
+    """Recover exact input bytes when the stream used ``surrogateescape``."""
+    return len(text.encode("utf-8", errors="surrogateescape"))
+
+
+def _without_line_ending(line: str) -> str:
+    if line.endswith("\n"):
+        line = line[:-1]
+        if line.endswith("\r"):
+            line = line[:-1]
+    return line
+
+
+def _invalid_utf8_offset(text: str) -> int | None:
+    for index, char in enumerate(text):
+        if "\udc80" <= char <= "\udcff":
+            return _byte_length(text[:index]) + 1
+    return None
+
+
 def open_source(path: str) -> tuple[IO[str], str]:
     """Open ``path`` for scanning, or stdin when it is ``-``.
 
-    Decoding is UTF-8 with replacement. A byte that is not valid UTF-8 in a
-    JSON file is a real defect, but refusing to read the file is a worse
-    answer than profiling it and having the surrounding line show up as
-    malformed.
+    Invalid UTF-8 bytes survive as reversible surrogate code points. The line
+    scanner can then identify the exact record without either aborting a huge
+    file or silently changing the byte into valid replacement-character data.
     """
     if path == "-":
         import sys
 
+        reconfigure = getattr(sys.stdin, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="surrogateescape")
         return sys.stdin, "-"
     if not os.path.exists(path):
         raise ScanError(f"no such file: {path}")
@@ -278,6 +324,6 @@ def open_source(path: str) -> tuple[IO[str], str]:
     # A context manager here would close the file before a single record
     # had been read.
     handle = open(  # noqa: SIM115
-        path, encoding="utf-8", errors="replace", newline=""
+        path, encoding="utf-8", errors="surrogateescape", newline=""
     )
     return handle, path

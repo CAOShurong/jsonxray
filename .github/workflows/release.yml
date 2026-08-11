@@ -52,6 +52,26 @@ jobs:
       - run: python -m build
       - run: python -m twine check --strict dist/*
 
+      - name: Verify packaged license and policy files
+        run: |
+          python - <<'PY'
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          wheel = next(Path("dist").glob("*.whl"))
+          sdist = next(Path("dist").glob("*.tar.gz"))
+          with zipfile.ZipFile(wheel) as archive:
+              assert any(
+                  name.endswith(".dist-info/licenses/LICENSE")
+                  for name in archive.namelist()
+              )
+          with tarfile.open(sdist) as archive:
+              names = archive.getnames()
+              for required in ("LICENSE", "SECURITY.md", "CONTRIBUTING.md"):
+                  assert any(name.endswith("/" + required) for name in names), required
+          PY
+
       # A v0.2.0 tag that installs 0.1.0 is a support burden forever, so the
       # two have to agree before anything is uploaded.
       - name: Check the tag matches the package version

@@ -172,6 +172,31 @@ class Renderer:
                     "bad",
                 )
             )
+        if profile.record_size_limit is not None and profile.largest_record_line:
+            if profile.oversized_record_count:
+                where = ", ".join(
+                    f"line {record.lineno} ({format_bytes(record.bytes)})"
+                    for record in profile.oversized_records
+                )
+                hidden = profile.oversized_record_count - len(profile.oversized_records)
+                more = f" (+{hidden} more)" if hidden else ""
+                notes.append(
+                    self.palette.paint(
+                        f"{plural(profile.oversized_record_count, 'record')} exceeded "
+                        f"the {format_bytes(profile.record_size_limit)} limit: "
+                        f"{where}{more}",
+                        "bad",
+                    )
+                )
+            else:
+                notes.append(
+                    self.palette.paint(
+                        f"largest record: {format_bytes(profile.largest_record_bytes)} "
+                        f"at line {profile.largest_record_line}, within the "
+                        f"{format_bytes(profile.record_size_limit)} limit",
+                        "ok",
+                    )
+                )
         if profile.non_object_records:
             notes.append(
                 self.palette.paint(
