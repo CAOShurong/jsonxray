@@ -7,11 +7,13 @@ actually saw. Everything downstream is arithmetic on what this module yields.
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import os
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 from jsonxray.profile import Profile
 from jsonxray.scan import CHUNK, ScanError, detect_format, open_source, scan
@@ -245,6 +247,49 @@ class TestArrayStreaming(unittest.TestCase):
         p = run('[{"a": 1}, {oops}]', fmt="array")
         self.assertEqual(p.records, 1)
         self.assertEqual(p.malformed_count, 1)
+
+    def test_structurally_invalid_arrays_are_reported(self):
+        cases = {
+            "leading comma": '[,{"a": 1}]',
+            "double comma": '[{"a": 1},,{"a": 2}]',
+            "trailing comma": '[{"a": 1},]',
+            "missing comma": '[{"a": 1} {"a": 2}]',
+            "missing close after value": '[{"a": 1}',
+            "missing close when empty": "[",
+        }
+        for name, text in cases.items():
+            with self.subTest(name=name):
+                p = run(text, fmt="array")
+                self.assertEqual(p.malformed_count, 1)
+
+    def test_non_whitespace_after_the_array_is_reported(self):
+        p = run('[{"a": 1}] {"tail": true}', fmt="array")
+        self.assertEqual(p.records, 1)
+        self.assertEqual(p.malformed_count, 1)
+        self.assertIn("trailing", p.malformed[0].message)
+
+    def test_trailing_data_after_a_chunk_of_whitespace_is_not_missed(self):
+        p = run("[]" + " " * CHUNK + "x", fmt="array")
+        self.assertEqual(p.malformed_count, 1)
+        self.assertEqual(p.bytes_read, CHUNK + 3)
+
+    def test_runtime_nesting_limit_is_a_concise_scan_error(self):
+        decoder = Mock()
+        decoder.raw_decode.side_effect = RecursionError("maximum recursion depth")
+        scan_module = importlib.import_module("jsonxray.scan")
+        with (
+            patch.object(scan_module, "STRICT_DECODER", decoder),
+            self.assertRaisesRegex(ScanError, "nesting.*line 1"),
+        ):
+            run("[0]", fmt="array")
+
+    def test_recursive_profiling_limit_is_a_concise_scan_error(self):
+        profile = Profile(source="test")
+        with (
+            patch.object(profile, "add_record", side_effect=RecursionError),
+            self.assertRaisesRegex(ScanError, "profiling.*line 1"),
+        ):
+            scan(io.StringIO("[0]"), profile, fmt="array")
 
     def test_input_that_is_not_an_array_at_all_is_an_error(self):
         with self.assertRaises(ScanError):

@@ -215,6 +215,10 @@ jsonxray dump.json          # detected automatically
 jsonxray dump.json --format array
 ```
 
+A compact array that fits on one line is indistinguishable from a JSONL file
+whose one record is itself an array. Auto-detection preserves the JSONL case;
+use `--format array` when the elements of a single-line array are the records.
+
 Where a bound bites, the report says so rather than quietly becoming
 approximate — a truncated `--limit` run states that its percentages describe
 only the records it read.
@@ -262,6 +266,9 @@ their runtimes to JSONXray.
   oversized record. The report marks the result as truncated.
 - Duplicate object keys are not diagnosed. Python's decoder keeps the last
   value, so use a strict validator when duplicate-key rejection matters.
+- Deep nesting is bounded by the active Python runtime. Input beyond that
+  runtime's safe parsing or profiling depth exits 1 with the affected line;
+  JSONXray does not raise the recursion limit for untrusted data.
 - JSONL memory is bounded by the largest line. A top-level array element above
   64 MiB is refused rather than letting an unterminated value consume the file.
 - Compressed input is not opened directly. Pipe it from `gzip`, `zstd`, or the

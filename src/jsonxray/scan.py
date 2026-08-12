@@ -96,7 +96,13 @@ def scan(
         raise ScanError(f"unknown format: {fmt}")
 
     for lineno, record in records:
-        profile.add_record(record, lineno)
+        try:
+            profile.add_record(record, lineno)
+        except RecursionError:
+            raise ScanError(
+                "JSON nesting exceeded this Python runtime's limit while "
+                f"profiling the record at line {lineno}"
+            ) from None
         if limit is not None and profile.records >= limit:
             profile.truncated_at = limit
             break
@@ -188,6 +194,11 @@ def _iter_lines(stream: IO[str], profile: Profile) -> Iterator[tuple[int, object
             continue
         try:
             yield lineno, STRICT_DECODER.decode(stripped)
+        except RecursionError:
+            raise ScanError(
+                "JSON nesting exceeded this Python runtime's parsing limit "
+                f"at line {lineno}"
+            ) from None
         except ValueError as exc:
             profile.add_malformed(lineno, str(exc))
 
@@ -208,20 +219,20 @@ def _iter_array(stream: IO[str], profile: Profile) -> Iterator[tuple[int, object
     lineno = 1
     started = False
     finished = False
+    state = "value_or_end"
 
     while True:
         chunk = stream.read(CHUNK)
+        eof = chunk == ""
         if chunk:
             profile.bytes_read += _byte_length(chunk)
             buffer += chunk
-        elif not buffer.strip():
-            break
 
         if not started:
             index = _skip_space(buffer, 0)
             if index >= len(buffer):
-                if not chunk:
-                    break
+                if eof:
+                    raise ScanError("expected a JSON array at the start of the input")
                 continue
             if buffer[index] != "[":
                 raise ScanError("expected a JSON array at the start of the input")
@@ -234,26 +245,71 @@ def _iter_array(stream: IO[str], profile: Profile) -> Iterator[tuple[int, object
             if index >= len(buffer):
                 lineno += buffer.count("\n")
                 buffer = ""
+                if eof:
+                    if not finished:
+                        profile.add_malformed(
+                            lineno, "unterminated top-level JSON array"
+                        )
+                    return
                 break
-            if buffer[index] in ",":
+
+            token_line = lineno + buffer.count("\n", 0, index)
+            if finished:
+                profile.add_malformed(token_line, "trailing data after top-level array")
+                return
+
+            token = buffer[index]
+            if state == "separator_or_end":
+                if token == ",":
+                    lineno += buffer.count("\n", 0, index + 1)
+                    buffer = buffer[index + 1 :]
+                    state = "value"
+                    continue
+                if token == "]":
+                    lineno += buffer.count("\n", 0, index + 1)
+                    buffer = buffer[index + 1 :]
+                    finished = True
+                    continue
+                profile.add_malformed(
+                    token_line, "expected ',' or ']' after array element"
+                )
+                return
+
+            if token == ",":
+                message = (
+                    "expected an array value after ','"
+                    if state == "value"
+                    else "unexpected ',' before first array value"
+                )
+                profile.add_malformed(token_line, message)
+                return
+            if token == "]":
+                if state == "value":
+                    profile.add_malformed(
+                        token_line, "expected an array value after ','"
+                    )
+                    return
                 lineno += buffer.count("\n", 0, index + 1)
                 buffer = buffer[index + 1 :]
-                continue
-            if buffer[index] == "]":
                 finished = True
-                break
+                continue
             try:
                 value, end = decoder.raw_decode(buffer, index)
+            except RecursionError:
+                raise ScanError(
+                    "JSON nesting exceeded this Python runtime's parsing limit "
+                    f"at line {token_line}"
+                ) from None
             except ValueError:
                 # Either the element is genuinely broken, or it is merely
                 # split across the chunk boundary. Only the absence of more
                 # input can tell the two apart.
-                if not chunk:
+                if eof:
                     profile.add_malformed(
-                        lineno + buffer.count("\n", 0, index),
+                        token_line,
                         "unterminated or invalid array element",
                     )
-                    finished = True
+                    return
                 if _byte_length(buffer) > MAX_VALUE_BYTES:
                     raise ScanError(
                         "a single JSON value exceeded "
@@ -261,7 +317,7 @@ def _iter_array(stream: IO[str], profile: Profile) -> Iterator[tuple[int, object
                         "like an array of records"
                     ) from None
                 break
-            value_line = lineno + buffer.count("\n", 0, index)
+            value_line = token_line
             raw_value = buffer[index:end]
             profile.observe_record_size(value_line, _byte_length(raw_value))
             invalid_at = _invalid_utf8_offset(raw_value)
@@ -273,9 +329,10 @@ def _iter_array(stream: IO[str], profile: Profile) -> Iterator[tuple[int, object
                 yield value_line, value
             lineno += buffer.count("\n", 0, end)
             buffer = buffer[end:]
+            state = "separator_or_end"
 
-        if finished or not chunk:
-            break
+        if eof:
+            return
 
 
 def _skip_space(text: str, index: int) -> int:

@@ -287,6 +287,19 @@ class TestFailures(CliCase):
         self.assertIn("invalid UTF-8", profile["malformed"][0]["message"])
         self.assertIn("data policy failed", err)
 
+    def test_invalid_array_structure_is_a_visible_policy_failure(self):
+        path = self.temp("invalid-array.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write('[{"id": 1},]')
+        code, out, err = run(
+            [path, "--format", "array", "--fail-on-malformed", "--json"]
+        )
+        self.assertEqual(code, 2)
+        profile = json.loads(out)
+        self.assertEqual(profile["records"], 1)
+        self.assertEqual(profile["malformed_count"], 1)
+        self.assertIn("data policy failed", err)
+
 
 if __name__ == "__main__":
     unittest.main()
