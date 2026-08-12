@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-08-12
+
+### Fixed
+
+- The incremental top-level array reader now rejects missing separators,
+  leading, repeated, and trailing commas, missing closing brackets, and
+  non-whitespace after the array. These structural errors are retained as
+  bounded malformed evidence, so `--fail-on-malformed` exits 2 instead of
+  silently passing invalid JSON.
+- JSON nesting that exceeds the active Python runtime's decoding or profiling
+  limit now returns a concise tool error with the source line instead of
+  leaking a `RecursionError` traceback.
+
+### Documentation
+
+- Documented the unavoidable auto-detection ambiguity between a compact
+  single-line JSON array and a JSONL file containing one array-valued record;
+  `--format array` selects array elements explicitly.
+
 ## [0.2.0] - 2026-08-11
 
 ### Added
@@ -84,3 +103,4 @@ First release.
 [0.1.0]: https://github.com/CAOShurong/jsonxray/releases/tag/v0.1.0
 [0.1.1]: https://github.com/CAOShurong/jsonxray/releases/tag/v0.1.1
 [0.2.0]: https://github.com/CAOShurong/jsonxray/releases/tag/v0.2.0
+[0.2.1]: https://github.com/CAOShurong/jsonxray/releases/tag/v0.2.1
