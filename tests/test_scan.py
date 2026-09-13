@@ -88,6 +88,16 @@ class TestLines(unittest.TestCase):
         p = run('{"a": 1}\n{"a": 2}\n')
         self.assertEqual(p.records, 2)
 
+    def test_utf8_bom_on_jsonl_is_not_malformed(self):
+        p = run('\ufeff{"a": 1}\n{"a": 2}\n')
+        self.assertEqual(p.records, 2)
+        self.assertEqual(p.malformed_count, 0)
+
+    def test_utf8_bom_on_array_still_streams(self):
+        p = run('\ufeff[\n{"a": 1},\n{"a": 2}\n]')
+        self.assertEqual(p.records, 2)
+        self.assertEqual(p.malformed_count, 0)
+
     def test_blank_lines_are_skipped_and_counted(self):
         p = run('{"a": 1}\n\n   \n{"a": 2}\n')
         self.assertEqual(p.records, 2)

@@ -57,7 +57,7 @@ def detect_format(head: str) -> str:
     be arrays. Getting that backwards would read a valid JSONL file as one
     enormous malformed array, so the ambiguous case is resolved by trying.
     """
-    stripped = head.lstrip()
+    stripped = head.lstrip("\ufeff").lstrip()
     if not stripped:
         return "jsonl"
     if not stripped.startswith("["):
@@ -128,6 +128,8 @@ def _sniff(stream: IO[str]) -> tuple[str, IO[str]]:
     head = stream.read(CHUNK)
     if head == "":
         return "jsonl", stream
+    if head.startswith("\ufeff"):
+        head = head[1:]
     return detect_format(head), _prepend(stream, head)
 
 
@@ -183,6 +185,8 @@ def _iter_lines(stream: IO[str], profile: Profile) -> Iterator[tuple[int, object
     for lineno, line in enumerate(stream, start=1):
         profile.bytes_read += _byte_length(line)
         payload = _without_line_ending(line)
+        if lineno == 1:
+            payload = payload.lstrip("\ufeff")
         stripped = payload.strip()
         if not stripped:
             profile.blank_lines += 1

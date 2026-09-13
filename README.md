@@ -19,11 +19,10 @@ largest individual record; that limit is explicit below.
 ![fields](https://raw.githubusercontent.com/CAOShurong/jsonxray/main/docs/fields.png)
 
 ```bash
-pip install jsonxray
-jsonxray data.jsonl
+uvx jsonxray data.jsonl
 ```
 
-No dependencies. Python 3.9+.
+`pip install jsonxray` also works. No dependencies. Python 3.9+.
 
 ## Preflight before a loader silently drops data
 
